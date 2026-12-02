@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { KeyRound, LogOut, Menu, Moon, Shield, Snowflake, Sun } from 'lucide-react'
+import { Disc3, KeyRound, LogOut, Menu, Music2, Moon, Shield, Snowflake, Sun } from 'lucide-react'
 import { applyTheme, currentTheme } from './theme'
+import { isDiscoEnabled, setDiscoEnabled } from './Disco'
+import { isRickRollEnabled, setRickRollEnabled } from './RickRoll'
 import { isSnowEnabled, setSnowEnabled } from './Snowfall'
 
 export default function AccountMenu({ onAdmin, onLogout, onChangePassword, mobileActions }: { onAdmin?: () => void; onLogout: () => void; onChangePassword: () => void; mobileActions: ReactNode }) {
+    const [disco, setDisco] = useState(isDiscoEnabled)
+    const [rickRoll, setRickRoll] = useState(isRickRollEnabled)
     const [snow, setSnow] = useState(isSnowEnabled)
     const [theme, setTheme] = useState(currentTheme)
     const nextTheme = theme === 'dark' ? 'light' : 'dark'
@@ -48,6 +52,14 @@ export default function AccountMenu({ onAdmin, onLogout, onChangePassword, mobil
                     setSnowEnabled(!snow)
                     setSnow(!snow)
                 }}><Snowflake size={16} aria-hidden="true" /> Snow <span className="account-menu-state" aria-hidden="true">{snow ? 'On' : 'Off'}</span></button>
+                <button type="button" aria-pressed={disco} onClick={() => {
+                    setDiscoEnabled(!disco)
+                    setDisco(!disco)
+                }}><Disc3 size={16} aria-hidden="true" /> Disco <span className="account-menu-state" aria-hidden="true">{disco ? 'On' : 'Off'}</span></button>
+                <button type="button" aria-pressed={rickRoll} onClick={() => {
+                    setRickRollEnabled(!rickRoll)
+                    setRickRoll(!rickRoll)
+                }}><Music2 size={16} aria-hidden="true" /> Rick Roll <span className="account-menu-state" aria-hidden="true">{rickRoll ? 'On' : 'Off'}</span></button>
                 <button type="button" onClick={() => select(onChangePassword)}><KeyRound size={16} aria-hidden="true" /> Change password</button>
                 <button type="button" onClick={() => select(onLogout)}><LogOut size={16} aria-hidden="true" /> Log out</button>
             </div>

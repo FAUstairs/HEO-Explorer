@@ -1,4 +1,4 @@
-import ExplorerHeader from './ExplorerHeader'
+import ExplorerHeader, { type ExplorerTool } from './ExplorerHeader'
 import { useEffect, useState } from 'react'
 import { AlertCircle, ArrowLeft, LoaderCircle, RefreshCw } from 'lucide-react'
 import { apiUrl, authenticatedFetch } from './api'
@@ -115,10 +115,11 @@ type TBoxProps = {
   onLogout: () => void
   onChangePassword: () => void
   onAdmin?: () => void
+  onOpenTool: (tool: ExplorerTool) => void
   onBack?: () => void
 }
 
-export default function TBox({ token, onLogout, onChangePassword, onAdmin, onBack }: TBoxProps): JSX.Element {
+export default function TBox({ token, onLogout, onChangePassword, onAdmin, onOpenTool, onBack }: TBoxProps): JSX.Element {
   const [triples, setTriples] = useState<Triple[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -196,7 +197,7 @@ export default function TBox({ token, onLogout, onChangePassword, onAdmin, onBac
 
   return (
     <main className="shell tbox-page">
-      <ExplorerHeader onHome={onBack} onAdmin={onAdmin} onLogout={onLogout} onChangePassword={onChangePassword} title="TBox">
+      <ExplorerHeader onHome={onBack} onAdmin={onAdmin} onOpenTool={onOpenTool} onLogout={onLogout} onChangePassword={onChangePassword} title="TBox">
         {onBack && <button className="refresh-button" onClick={onBack}><ArrowLeft size={16} /> Back to classes</button>}
         <button className="refresh-button" onClick={refresh} disabled={loading}>
           <RefreshCw size={16} className={loading ? 'spin' : ''} /> Refresh

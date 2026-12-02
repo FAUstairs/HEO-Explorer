@@ -1,10 +1,10 @@
 import { classNamespaces, type ClassNamespace } from './classNamespaces'
-import ExplorerHeader from './ExplorerHeader'
+import ExplorerHeader, { type ExplorerTool } from './ExplorerHeader'
 import { authenticatedFetch } from './api'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ELK from 'elkjs/lib/elk.bundled.js'
 import type { ElkNode } from 'elkjs/lib/elk-api.js'
-import { AlertCircle, ArrowLeft, LoaderCircle, Maximize, Minus, Plus, RefreshCw } from 'lucide-react'
+import { AlertCircle, ArrowLeft, ArrowRight, Box, LoaderCircle, Maximize, Minus, Plus, RefreshCw } from 'lucide-react'
 import type { HeoClass } from './App'
 
 type Binding = { value?: string; type?: string }
@@ -49,6 +49,7 @@ type DiagramProps = {
     onLogout: () => void
     onChangePassword: () => void
     onAdmin?: () => void
+    onOpenTool: (tool: ExplorerTool) => void
     classes: HeoClass[]
     classesLoading: boolean
     classesError: string | null
@@ -95,6 +96,33 @@ function localName(iri: string): string {
     return iri.split(/[/#]/).pop() || iri
 }
 
+type DiagramSearchItem = {
+    iri: string
+    label: string
+    classIri: string
+} & ({ kind: 'Class' } | { kind: 'Predicate'; edge: DiagramEdge })
+
+function isSelectableSearchItem(item: DiagramSearchItem) {
+    return item.kind === 'Class' || item.edge.type !== 'datatype'
+}
+
+function edgeId(edge: DiagramEdge) {
+    return JSON.stringify([edge.domain, edge.property, edge.range])
+}
+
+function normalizeSearch(value: string) {
+    return value.toLowerCase().replace(/[-_\s]+/g, '')
+}
+
+function searchRank(item: DiagramSearchItem, query: string) {
+    const names = [item.label, localName(item.iri)].map(normalizeSearch)
+    if (names.includes(query)) return 0
+    if (names.some((name) => name.startsWith(query))) return 1
+    if (names.some((name) => name.includes(query))) return 2
+    if (normalizeSearch(item.iri).includes(query)) return 3
+    return Infinity
+}
+
 function parseEdges(payload: unknown, mode: 'properties' | 'subclasses'): DiagramEdge[] {
     const rows = Array.isArray(payload)
         ? payload
@@ -120,7 +148,7 @@ function parseEdges(payload: unknown, mode: 'properties' | 'subclasses'): Diagra
     return [...unique.values()]
 }
 
-export default function Diagram({ namespace, onChangeNamespace, endpoint, token, classes, classesLoading, classesError, onReloadClasses, mode = 'properties', onLogout, onChangePassword, onAdmin, onBack, onOpenClass, onChangeMode }: DiagramProps) {
+export default function Diagram({ namespace, onChangeNamespace, endpoint, token, classes, classesLoading, classesError, onReloadClasses, mode = 'properties', onLogout, onChangePassword, onAdmin, onOpenTool, onBack, onOpenClass, onChangeMode }: DiagramProps) {
     const [edges, setEdges] = useState<DiagramEdge[]>([])
     const [literalEdges, setLiteralEdges] = useState<DiagramEdge[]>([])
     const [edgesLoading, setLoading] = useState(true)
@@ -133,6 +161,7 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
     const [hoveredClass, setHoveredClass] = useState<string | null>(null)
     const [selectedEdge, setSelectedEdge] = useState<string | null>(null)
     const [selectedClass, setSelectedClass] = useState<string | null>(null)
+    const [search, setSearch] = useState('')
     const panStart = useRef<{ pointerX: number; pointerY: number; x: number; y: number } | null>(null)
     const diagramViewport = useRef<HTMLDivElement | null>(null)
     const [viewportSize, setViewportSize] = useState<Size | null>(null)
@@ -182,7 +211,6 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
     }, [endpoint, mode, namespace, token])
 
     const classMap = useMemo(() => new Map(classes.map((item) => [item.iri, item])), [classes])
-    const edgeId = (edge: DiagramEdge) => `edge-${edge.domain}-${edge.range}-${edge.property}`
     const domainEdges = useMemo(
         () => edges.filter((edge) => classMap.has(edge.domain)),
         [classMap, edges],
@@ -191,6 +219,50 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
         () => domainEdges.filter((edge) => !edge.range || classMap.has(edge.range)),
         [classMap, domainEdges],
     )
+    const searchItems = useMemo(() => {
+        const items: DiagramSearchItem[] = classes.map((item) => ({
+            iri: item.iri, label: item.notation, classIri: item.iri, kind: 'Class',
+        }))
+        const predicates = new Map<string, DiagramSearchItem>()
+        for (const edge of [...domainEdges, ...literalEdges]) {
+            if (!classMap.has(edge.domain)) continue
+            predicates.set(edgeId(edge), {
+                iri: edge.property, label: edge.label, classIri: edge.domain, kind: 'Predicate', edge,
+            })
+        }
+        return [...items, ...predicates.values()]
+    }, [classes, classMap, domainEdges, literalEdges])
+    const query = normalizeSearch(search)
+    const searchResults = useMemo(() => {
+        if (!query) return []
+        return searchItems.map((item) => ({ item, rank: searchRank(item, query) }))
+            .filter(({ rank }) => Number.isFinite(rank))
+            .sort((a, b) => a.rank - b.rank
+                || a.item.label.localeCompare(b.item.label)
+                || (classMap.get(a.item.classIri)?.notation ?? a.item.classIri)
+                    .localeCompare(classMap.get(b.item.classIri)?.notation ?? b.item.classIri))
+            .slice(0, 10)
+            .map(({ item }) => item)
+    }, [classMap, query, searchItems])
+
+    function selectClass(classIri: string | null) {
+        setSelectedClass(classIri)
+        setSelectedEdge(null)
+        setHoveredClass(null)
+        setHoveredEdge(null)
+    }
+
+    function selectPredicate(id: string | null) {
+        selectClass(null)
+        setSelectedEdge(id)
+    }
+
+    function chooseSearchResult(item: DiagramSearchItem) {
+        if (item.kind === 'Predicate') selectPredicate(edgeId(item.edge))
+        else selectClass(item.classIri)
+        setSearch('')
+    }
+
     const nodeWidth = 190
     const nodeHeight = 70
     const padding = 42
@@ -288,9 +360,14 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
         .filter((label, index, labels) => labels.indexOf(label) === index)
     const activeEdge = selectedEdge ?? hoveredEdge
     const activeClass = selectedClass ?? hoveredClass
-    const activeEdgeComment = activeEdge
-        ? visibleEdges.find((edge) => edgeId(edge) === activeEdge)?.comment ?? ''
-        : ''
+    const activePredicate = activeEdge
+        ? domainEdges.find((edge) => edgeId(edge) === activeEdge)
+            ?? literalEdges.find((edge) => edgeId(edge) === activeEdge)
+        : undefined
+    const comment = activePredicate
+        ? activePredicate.comment || 'No comment available.'
+        : activeClass ? classMap.get(activeClass)?.description?.trim() ?? '' : ''
+    const literalLabels = activeClass ? literalPredicates(activeClass) : []
     const hasSelection = selectedEdge !== null || selectedClass !== null
     const position = (iri: string) => {
         const point = layout?.nodes.get(iri)
@@ -299,7 +376,7 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
 
     return (
         <main className="shell diagram-shell">
-            <ExplorerHeader onHome={onBack} onAdmin={onAdmin} onLogout={onLogout} onChangePassword={onChangePassword}>
+            <ExplorerHeader onHome={onBack} onAdmin={onAdmin} onOpenTool={onOpenTool} onLogout={onLogout} onChangePassword={onChangePassword}>
                 <button className="refresh-button" onClick={onBack}><ArrowLeft size={16} /> Back to classes</button>
             </ExplorerHeader>
             <section className="property-page diagram-page">
@@ -324,6 +401,32 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
                     if (edgesError) void loadDiagram()
                 }}><RefreshCw size={14} /> Try again</button></div>}
                 {loading && <div className="loading"><LoaderCircle className="spin" size={28} /><span>Building ontology diagram …</span></div>}
+                {!loading && !error && <div className="diagram-search">
+                    <label htmlFor="diagram-search">Search classes and predicates</label>
+                    <input id="diagram-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => {
+                        if (event.key === 'Escape') setSearch('')
+                        if (event.key === 'Enter') {
+                            const firstSelectable = searchResults.find(isSelectableSearchItem)
+                            if (firstSelectable) chooseSearchResult(firstSelectable)
+                        }
+                    }} />
+                    {query && <div className="diagram-search-results">
+                        {searchResults.length ? <ul>
+                            {searchResults.map((item) => <li key={item.kind === 'Predicate' ? edgeId(item.edge) : item.iri}>
+                                <button type="button" disabled={!isSelectableSearchItem(item)} onClick={() => chooseSearchResult(item)} title={item.iri}>
+                                    <strong>{item.label}</strong>
+                                    <span className="diagram-search-description">
+                                        <span className="diagram-search-kind" data-kind={item.kind}>
+                                            {item.kind === 'Class' ? <Box size={13} aria-hidden="true" /> : <ArrowRight size={13} aria-hidden="true" />}
+                                            {isSelectableSearchItem(item) ? item.kind : 'Literal predicate'}
+                                        </span>
+                                        {item.kind === 'Predicate' && <span>Subject: {classMap.get(item.classIri)?.notation ?? localName(item.classIri)}{item.edge.range && ` → ${classMap.get(item.edge.range)?.notation ?? localName(item.edge.range)}`}</span>}
+                                    </span>
+                                </button>
+                            </li>)}
+                        </ul> : <p role="status">No classes or predicates found.</p>}
+                    </div>}
+                </div>}
                 {!loading && !error && <div className="diagram-summary"><span><strong>{classes.length}</strong> classes</span><span><strong>{visibleEdges.length}</strong> predicate connections</span></div>}
                 {!loading && !error && !layout && <div className="loading"><LoaderCircle className="spin" size={28} /><span>Calculating graph layout …</span></div>}
                 {!loading && !error && layout && <div className="diagram-frame">
@@ -354,7 +457,7 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
                         }}
                         onPointerUp={(event) => {
                             panStart.current = null
-                            event.currentTarget.releasePointerCapture(event.pointerId)
+                            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
                         }}
                         onPointerCancel={() => { panStart.current = null }}
                         onWheel={(event) => {
@@ -373,10 +476,7 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
                         </defs>
                         {classes.map((item) => {
                             const point = position(item.iri)
-                            const hoveredConnection = visibleEdges.some((edge) => (
-                                edgeId(edge) === activeEdge
-                                && (edge.domain === item.iri || edge.range === item.iri)
-                            ))
+                            const predicateEndpoint = activePredicate?.domain === item.iri || activePredicate?.range === item.iri
                             const connectedOutgoing = activeClass !== item.iri && visibleEdges.some((edge) => (
                                 edge.domain === activeClass && edge.range === item.iri
                             ))
@@ -386,7 +486,7 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
                             return <g
                                 className={[
                                     'diagram-node',
-                                    activeClass === item.iri || hoveredConnection ? 'hovered' : '',
+                                    activeClass === item.iri || predicateEndpoint ? 'hovered' : '',
                                     connectedOutgoing ? 'connected-outgoing' : '',
                                     connectedIncoming ? 'connected-incoming' : '',
                                 ].filter(Boolean).join(' ')}
@@ -395,10 +495,7 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
                                 onPointerDown={(event) => {
                                     event.stopPropagation()
                                     event.preventDefault()
-                                    setSelectedClass((current) => current === item.iri ? null : item.iri)
-                                    setSelectedEdge(null)
-                                    setHoveredClass(null)
-                                    setHoveredEdge(null)
+                                    selectClass(selectedClass === item.iri ? null : item.iri)
                                 }}
                                 onMouseEnter={() => { if (!hasSelection) setHoveredClass(item.iri) }}
                                 onMouseLeave={() => { if (!hasSelection) setHoveredClass(null) }}
@@ -434,46 +531,41 @@ export default function Diagram({ namespace, onChangeNamespace, endpoint, token,
                             return <g
                                 className={['diagram-edge-group', activeEdge === id ? 'hovered' : '', direction].filter(Boolean).join(' ')}
                                 key={id}
-                                onClick={(event) => {
-                                    event.stopPropagation()
-                                    setSelectedEdge((current) => current === id ? null : id)
-                                    setSelectedClass(null)
-                                    setHoveredEdge(null)
-                                    setHoveredClass(null)
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onClick={() => selectPredicate(selectedEdge === id ? null : id)}
+                                onKeyDown={(event) => {
+                                    if (event.key !== 'Enter' && event.key !== ' ') return
+                                    event.preventDefault()
+                                    selectPredicate(selectedEdge === id ? null : id)
                                 }}
+                                role="button"
+                                tabIndex={0}
+                                aria-label={edge.label}
+                                aria-pressed={selectedEdge === id}
                                 onMouseEnter={() => { if (!hasSelection) setHoveredEdge(id) }}
                                 onMouseLeave={() => { if (!hasSelection) setHoveredEdge(null) }}
                             >
+                                <path className="diagram-edge-hit" d={path} aria-hidden="true" />
                                 <path className="diagram-edge" d={path} markerEnd="url(#diagram-arrow)" />
                                 <g transform={`translate(${labelX}, ${labelY})`}><rect className="diagram-edge-label-bg" x="0" y="0" width={labelWidth} height={labelHeight} rx="10" /><text className="diagram-edge-label" x={labelWidth / 2} y={labelHeight / 2} textAnchor="middle" dominantBaseline="middle">{edge.label}</text></g>
                             </g>
                         })}
                     </svg>
-                    {activeClass && (classMap.get(activeClass)?.description || literalPredicates(activeClass).length > 0) && (() => {
-                        const comment = classMap.get(activeClass)?.description?.trim() ?? ''
-                        const labels = literalPredicates(activeClass)
-                        const tooltipWidth = Math.min(nodeWidth + 80, 320)
-                        const tooltipHeight = 28 + (comment ? 54 : 0) + (labels.length ? 28 + labels.length * 19 : 0)
-                        return <div
-                            className="diagram-literal-tooltip"
-                            style={{
-                                width: `${tooltipWidth}px`,
-                                minHeight: `${tooltipHeight}px`,
-                            }}
-                        >
-                            {comment && <section className="diagram-comment-section">
-                                <strong className="diagram-literal-title">Comment</strong>
-                                <p className="diagram-comment">{comment}</p>
-                            </section>}
-                            {labels.length > 0 && <section className="diagram-literal-section">
-                                <strong className="diagram-literal-title">Literal predicates</strong>
-                                {labels.map((label) => <span className="diagram-literal-item" key={label}>{label}</span>)}
-                            </section>}
-                        </div>
-                    })()}
-                    {activeEdgeComment && <div className="diagram-predicate-tooltip">
-                        <strong className="diagram-literal-title">Comment</strong>
-                        <p className="diagram-comment">{activeEdgeComment}</p>
+                    {(comment || literalLabels.length > 0) && <div
+                        className="diagram-literal-tooltip"
+                        style={{
+                            width: `${Math.min(nodeWidth + 80, 320)}px`,
+                            minHeight: `${28 + (comment ? 54 : 0) + (literalLabels.length ? 28 + literalLabels.length * 19 : 0)}px`,
+                        }}
+                    >
+                        {comment && <section className="diagram-comment-section">
+                            <strong className="diagram-literal-title">Comment</strong>
+                            <p className="diagram-comment">{comment}</p>
+                        </section>}
+                        {literalLabels.length > 0 && <section className="diagram-literal-section">
+                            <strong className="diagram-literal-title">Literal predicates</strong>
+                            {literalLabels.map((label) => <span className="diagram-literal-item" key={label}>{label}</span>)}
+                        </section>}
                     </div>}
                     </div>
                 </div>}

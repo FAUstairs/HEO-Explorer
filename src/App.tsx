@@ -1,14 +1,18 @@
+import { sparqlIri } from './sparqlIri'
 import { classNamespaces, type ClassNamespace } from './classNamespaces'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { AlertCircle, ArrowLeft, CheckCircle2, ChevronLeft, ChevronRight, ExternalLink, LoaderCircle, RefreshCw, Search, XCircle } from 'lucide-react'
 import TBox from './TBox'
+import Structures from './Structures'
 import Diagram from './Diagram'
+import InstanceDiagram from './InstanceDiagram'
+import FloatingResourcePreview from './FloatingResourcePreview'
 import Questions from './Questions'
 import ModuleAnnotation from './ModuleAnnotation'
 import AdminRegistrations from './AdminRegistrations'
 import Registration from './Registration'
 import ChangePassword from './ChangePassword'
-import ExplorerHeader from './ExplorerHeader'
+import ExplorerHeader, { type ExplorerTool } from './ExplorerHeader'
 import { apiUrl, authenticatedFetch, sessionExpiry, watchRejectedSession } from './api'
 
 const QUERY_ENDPOINT = apiUrl('/api/query')
@@ -90,6 +94,31 @@ type InstanceProperty = {
     blankNodeProperties?: Map<string, { predicate: string; value: string; label: string; valueIsResource: boolean }>
 }
 
+function literalWebUrl(value: string): string | undefined {
+    const text = value.trim()
+    if (!/^https?:\/\//i.test(text) || /\s/.test(text)) return
+    try {
+        return new URL(text).href
+    } catch {
+        return
+    }
+}
+
+function LiteralValue({ value, label = value }: { value: string; label?: string }) {
+    const url = literalWebUrl(value)
+    if (url) return <a className="resource-link" href={url} target="_blank" rel="noopener noreferrer">
+        <span>{label}</span> <ExternalLink size={13} aria-hidden="true" />
+    </a>
+
+    return <>{label.split(/(https?:\/\/[^\s<>"']+)/gi).map((part, index) => {
+        if (index % 2 === 0) return part
+        const link = part.replace(/[.,;!?]+$/, '')
+        const href = literalWebUrl(link)
+        if (!href) return part
+        return <span key={index}><a className="resource-link" href={href} target="_blank" rel="noopener noreferrer">{link}</a>{part.slice(link.length)}</span>
+    })}</>
+}
+
 function JsonValue({ name, value, depth = 0 }: { name?: string; value: unknown; depth?: number }) {
     const isObject = typeof value === 'object' && value !== null
     if (!isObject) {
@@ -132,20 +161,14 @@ function localName(iri: string): string {
     return iri.split(/[/#]/).pop() || iri
 }
 
-function sparqlIri(iri: string): string {
-    // Preserve existing percent escapes and IRI delimiters while encoding characters forbidden in SPARQL IRI references.
-    const encoded = iri.replace(/[\x00-\x20\x7f<>"{}|^`\\]/g, (character) => encodeURIComponent(character))
-    return `<${encoded}>`
-}
-
 function sparqlString(value: string): string {
     return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n')}"`
 }
 
-type AuxiliaryView = 'modules' | 'admin' | 'module-annotation' | 'change-password'
+type AuxiliaryView = 'modules' | 'admin' | 'module-annotation' | 'change-password' | 'structures'
 
 function isAuxiliaryView(view: string): view is AuxiliaryView {
-    return view === 'modules' || view === 'admin' || view === 'module-annotation' || view === 'change-password'
+    return view === 'modules' || view === 'admin' || view === 'module-annotation' || view === 'change-password' || view === 'structures'
 }
 
 type AppView = 'classes' | 'class' | 'instance' | 'tbox' | 'instances' | 'diagram' | 'subclasses' | 'sparql' | AuxiliaryView
@@ -175,6 +198,27 @@ SELECT DISTINCT ?property ?propertyType ?label ?range ?originClass ?originLabel 
   OPTIONAL { ?property rdfs:label ?label . }
   OPTIONAL { ?property rdfs:range ?range . }
   OPTIONAL { ?originClass rdfs:label ?originLabel . }
+}`
+}
+
+function requiredPropertiesQuery(classIri: string): string {
+    return `
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT DISTINCT ?property WHERE {
+  ${sparqlIri(classIri)} rdfs:subClassOf* ?ancestor .
+  FILTER(isIRI(?ancestor))
+  ?ancestor (rdfs:subClassOf|owl:equivalentClass|^owl:equivalentClass)/
+    (owl:intersectionOf/rdf:rest*/rdf:first)* ?restriction .
+  ?restriction owl:onProperty ?property .
+  FILTER(EXISTS { ?restriction (owl:someValuesFrom|owl:hasValue) ?value . }
+    || EXISTS { ?restriction owl:hasSelf true . }
+    || EXISTS {
+      ?restriction (owl:minCardinality|owl:cardinality|owl:minQualifiedCardinality|owl:qualifiedCardinality) ?minimum .
+      FILTER(?minimum > 0)
+    })
 }`
 }
 
@@ -467,6 +511,9 @@ function App() {
     const [classParents, setClassParents] = useState<string[]>([])
     const [classChildren, setClassChildren] = useState<string[]>([])
     const [propertiesLoading, setPropertiesLoading] = useState(false)
+    const [requiredProperties, setRequiredProperties] = useState<Set<string> | null>(null)
+    const [requirementsUnavailable, setRequirementsUnavailable] = useState(false)
+    const propertyRequestId = useRef(0)
     const [propertiesError, setPropertiesError] = useState<string | null>(null)
     const [instances, setInstances] = useState<HeoInstance[]>([])
     const [instancesLoading, setInstancesLoading] = useState(false)
@@ -483,6 +530,7 @@ function App() {
     const [showGlobalInstances, setShowGlobalInstances] = useState(false)
     const [showTBox, setShowTBox] = useState(false)
     const [auxiliaryView, setAuxiliaryView] = useState<AuxiliaryView | null>(() => {
+        if (window.location.pathname === appUrl('structures')) return 'structures'
         if (window.location.pathname === appUrl('modules')) return 'modules'
         if (window.location.pathname === appUrl('change-password')) return 'change-password'
         if (window.location.pathname === appUrl('admin')) return 'admin'
@@ -501,6 +549,7 @@ function App() {
     const instanceRequestId = useRef(0)
     const globalInstanceSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
     const globalInstanceRequestId = useRef(0)
+    const [instanceView, setInstanceView] = useState<'list' | 'diagram'>('list')
     const [selectedInstance, setSelectedInstance] = useState<HeoInstance | null>(null)
     const [instanceHistory, setInstanceHistory] = useState<HeoInstance[]>([])
     const [instanceProperties, setInstanceProperties] = useState<InstanceProperty[]>([])
@@ -508,6 +557,7 @@ function App() {
     const [instancePropertiesError, setInstancePropertiesError] = useState<string | null>(null)
     const [disabledPredicates, setDisabledPredicates] = useState<Set<string>>(new Set())
     const instancePropertiesRequestId = useRef(0)
+    const [listPreviewAnchor, setListPreviewAnchor] = useState<HTMLSpanElement | null>(null)
     const [hoveredResource, setHoveredResource] = useState<{ iri: string; label: string } | null>(null)
     const [resourcePreview, setResourcePreview] = useState<ResourcePreviewProperty[]>([])
     const [resourcePreviewLoading, setResourcePreviewLoading] = useState(false)
@@ -651,39 +701,64 @@ function App() {
         setInstanceSearch('')
         setPropertiesLoading(true)
         setInstancesLoading(true)
-        try {
-            const [propertyResponse, instanceResponse, hierarchyResponse] = await Promise.all([
-                authenticatedFetch(QUERY_ENDPOINT, token, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-                    body: new URLSearchParams({ query: propertyQuery(item.iri) }),
-                }),
-                authenticatedFetch(QUERY_ENDPOINT, token, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-                    body: new URLSearchParams({ query: instanceQuery(item.iri, instancePageSize, 0, '') }),
-                }),
-                authenticatedFetch(QUERY_ENDPOINT, token, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-                    body: new URLSearchParams({ query: classHierarchyQuery(item.iri) }),
-                }),
-            ])
-            if (!propertyResponse.ok) throw new Error(`The ontology service returned HTTP ${propertyResponse.status}.`)
-            if (!instanceResponse.ok) throw new Error(`The ontology service returned HTTP ${instanceResponse.status}.`)
-            if (!hierarchyResponse.ok) throw new Error(`The ontology service returned HTTP ${hierarchyResponse.status}.`)
-            setProperties(parseProperties(await propertyResponse.json()))
-            setInstances(parseInstances(await instanceResponse.json()))
-            const hierarchyPayload = await hierarchyResponse.json() as { results?: { bindings?: ResultRow[] } }
-            const hierarchyRows = hierarchyPayload.results?.bindings ?? []
-            setClassParents([...new Set(hierarchyRows.filter((row) => valueOf(row.relation) === 'parent').map((row) => valueOf(row.related)))])
-            setClassChildren([...new Set(hierarchyRows.filter((row) => valueOf(row.relation) === 'child').map((row) => valueOf(row.related)))])
-        } catch (cause) {
-            setPropertiesError(cause instanceof Error ? cause.message : 'The properties could not be loaded.')
-        } finally {
-            setPropertiesLoading(false)
-            setInstancesLoading(false)
+        setRequiredProperties(null)
+        setRequirementsUnavailable(false)
+        const requestId = ++propertyRequestId.current
+        const instancesId = ++instanceRequestId.current
+        const isCurrent = () => requestId === propertyRequestId.current && activeToken.current === token
+
+        async function query(text: string, signal?: AbortSignal) {
+            const response = await authenticatedFetch(QUERY_ENDPOINT, token, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+                body: new URLSearchParams({ query: text }),
+                signal,
+            })
+            if (!response.ok) throw new Error(`The ontology service returned HTTP ${response.status}.`)
+            return response.json()
         }
+
+        await Promise.all([
+            query(propertyQuery(item.iri)).then(async (payload) => {
+                if (!isCurrent()) return
+                const rows = parseProperties(payload)
+                setProperties(rows)
+                setPropertiesLoading(false)
+                if (!rows.length) return
+                try {
+                    const result = await query(requiredPropertiesQuery(item.iri), AbortSignal.timeout(8000))
+                    const bindings: ResultRow[] | undefined = Array.isArray(result)
+                        ? result : result?.results?.bindings ?? result?.bindings
+                    if (!Array.isArray(bindings)) throw new Error('Invalid requirements response.')
+                    if (isCurrent()) setRequiredProperties(new Set(bindings.map((row) => valueOf(row.property))))
+                } catch {
+                    if (isCurrent()) setRequirementsUnavailable(true)
+                }
+            }).catch((cause) => {
+                if (!isCurrent()) return
+                setPropertiesError(cause instanceof Error ? cause.message : 'The properties could not be loaded.')
+                setPropertiesLoading(false)
+            }),
+            query(instanceQuery(item.iri, instancePageSize, 0, '')).then((payload) => {
+                if (isCurrent() && instancesId === instanceRequestId.current) setInstances(parseInstances(payload))
+            }).catch((cause) => {
+                if (isCurrent() && instancesId === instanceRequestId.current) {
+                    setInstancesError(cause instanceof Error ? cause.message : 'The instances could not be loaded.')
+                }
+            }).finally(() => {
+                if (isCurrent() && instancesId === instanceRequestId.current) setInstancesLoading(false)
+            }),
+            query(classHierarchyQuery(item.iri)).then((payload) => {
+                if (!isCurrent()) return
+                const rows: ResultRow[] = payload.results?.bindings ?? []
+                setClassParents([...new Set(rows.filter((row) => valueOf(row.relation) === 'parent').map((row) => valueOf(row.related)))])
+                setClassChildren([...new Set(rows.filter((row) => valueOf(row.relation) === 'child').map((row) => valueOf(row.related)))])
+            }).catch(() => {
+                if (!isCurrent()) return
+                setClassParents([])
+                setClassChildren([])
+            }),
+        ])
     }, [instancePageSize, navigateTo, token])
 
     const openClassResource = useCallback((classIri: string) => {
@@ -796,6 +871,7 @@ function App() {
     const clearResourcePreview = useCallback(() => {
         resourcePreviewRequestId.current += 1
         setHoveredResource(null)
+        setListPreviewAnchor(null)
         setResourcePreview([])
         setResourcePreviewError(null)
         setResourcePreviewLoading(false)
@@ -1000,6 +1076,18 @@ function App() {
         </form></main>
     }
 
+    function openTool(tool: ExplorerTool) {
+        if (window.location.pathname === appUrl(tool)) return
+        setSelectedClass(null)
+        setSelectedInstance(null)
+        setInstanceHistory([])
+        setShowGlobalInstances(false)
+        setShowDiagram(tool === 'diagram')
+        if (tool === 'diagram') setDiagramMode('properties')
+        setShowSparql(tool === 'sparql')
+        setShowTBox(tool === 'tbox')
+        navigateTo(tool)
+    }
     const openPasswordChange = () => navigateTo('change-password')
     const openAdmin = canManageUsers ? () => navigateTo('admin') : undefined
 
@@ -1028,7 +1116,7 @@ function App() {
     if (auxiliaryView) {
         return (
             <main className="shell">
-                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onLogout={logout} onChangePassword={openPasswordChange}>
+                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onOpenTool={openTool} onLogout={logout} onChangePassword={openPasswordChange}>
                     <button className="refresh-button" onClick={goHome}><ArrowLeft size={16} /> Back to classes</button>
                 </ExplorerHeader>
                 {auxiliaryView === 'change-password'
@@ -1038,6 +1126,8 @@ function App() {
                     }} />
                     : auxiliaryView === 'admin'
                     ? <AdminRegistrations token={token} />
+                    : auxiliaryView === 'structures'
+                    ? <Structures endpoint={QUERY_ENDPOINT} token={token} />
                     : auxiliaryView === 'module-annotation'
                         ? <ModuleAnnotation endpoint={QUERY_ENDPOINT} token={token} />
                         : <Questions endpoint={QUERY_ENDPOINT} token={token} canManageSuggestions={canManageUsers} />}
@@ -1048,7 +1138,7 @@ function App() {
     if (showSparql) {
         return (
             <main className="shell">
-                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onLogout={logout} onChangePassword={openPasswordChange}>
+                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onOpenTool={openTool} onLogout={logout} onChangePassword={openPasswordChange}>
                     <button className="refresh-button" onClick={() => { setShowSparql(false); navigateTo('classes') }}><ArrowLeft size={16} /> Back to classes</button>
                 </ExplorerHeader>
                 <section className="property-page sparql-page">
@@ -1075,7 +1165,7 @@ function App() {
     }
 
     if (showTBox) {
-        return <TBox token={token} onBack={goHome} onLogout={logout} onAdmin={openAdmin} onChangePassword={openPasswordChange} />
+        return <TBox token={token} onBack={goHome} onLogout={logout} onAdmin={openAdmin} onOpenTool={openTool} onChangePassword={openPasswordChange} />
     }
 
     if (showDiagram) {
@@ -1087,6 +1177,7 @@ function App() {
             token={token}
             onLogout={logout}
             onAdmin={openAdmin}
+            onOpenTool={openTool}
             onChangePassword={openPasswordChange}
             classes={diagramNamespace === 'HEO' ? heoClasses : uloClasses}
             classesLoading={loading}
@@ -1108,7 +1199,7 @@ function App() {
     if (showGlobalInstances) {
         return (
             <main className="shell">
-                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onLogout={logout} onChangePassword={openPasswordChange}>
+                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onOpenTool={openTool} onLogout={logout} onChangePassword={openPasswordChange}>
                     <button className="refresh-button" onClick={() => { setShowGlobalInstances(false); navigateTo('classes') }}><ArrowLeft size={16} /> Back to classes</button>
                 </ExplorerHeader>
                 <section className="property-page">
@@ -1190,6 +1281,31 @@ function App() {
         const visibleProperties = instanceProperties.filter((property) => isPredicateActive(property.predicate))
         const predicates = new Set([...properties.map((property) => property.iri), ...availablePredicates])
         const propertyName = (iri: string) => properties.find((property) => property.iri === iri)?.label || localName(iri)
+        function openRelated(property: InstanceProperty, iri: string, label: string) {
+            if (property.direction === 'outgoing'
+                && property.predicate === 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
+                && isExplorerClassIri(iri)) {
+                openClassResource(iri)
+            } else {
+                openInstance({ iri, label, classIri: '', dataProperties: [] })
+            }
+        }
+        const preview = hoveredResource && <div className="resource-preview" role="status">
+            <strong>{hoveredResource.label}</strong>
+            <code title={hoveredResource.iri}>{hoveredResource.iri}</code>
+            {resourcePreviewLoading && <span className="resource-preview-status">Loading …</span>}
+            {resourcePreviewError && <span className="resource-preview-error">{resourcePreviewError}</span>}
+            {!resourcePreviewLoading && !resourcePreviewError && resourcePreview.length === 0 && <span className="resource-preview-status">No outgoing properties.</span>}
+            {!resourcePreviewLoading && !resourcePreviewError && resourcePreview.length > 0 && <div className="resource-preview-list">
+                {resourcePreview.map((previewProperty, index) => {
+                    const previewValue = previewProperty.objectLabel || (previewProperty.objectIsResource ? localName(previewProperty.object) : previewProperty.object)
+                    return <div className="resource-preview-row" key={`${previewProperty.predicate}|${previewProperty.object}|${index}`}>
+                        <span>{propertyName(previewProperty.predicate)}</span>
+                        <strong title={previewProperty.object}>{previewProperty.objectIsResource ? previewValue : <LiteralValue value={previewProperty.object} label={previewValue} />}</strong>
+                    </div>
+                })}
+            </div>}
+        </div>
         const incomingPredicates = new Set(
             instanceProperties
                 .filter((property) => property.direction === 'incoming')
@@ -1197,7 +1313,7 @@ function App() {
         )
         return (
             <main className="shell">
-                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onLogout={logout} onChangePassword={openPasswordChange}>
+                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onOpenTool={openTool} onLogout={logout} onChangePassword={openPasswordChange}>
                     <button className="refresh-button" onClick={goBackFromInstance}><ArrowLeft size={16} /> Back</button>
                 </ExplorerHeader>
                 <section className="property-page">
@@ -1235,53 +1351,49 @@ function App() {
                                 : <strong>No properties found for this instance.</strong>}
                         </div>
                     )}
-                    {!instancePropertiesLoading && !instancePropertiesError && visibleProperties.length > 0 && <div className="instance-data-list">
+                    <div className="diagram-tabs instance-view-tabs" role="group" aria-label="Instance property view">
+                        <button type="button" className={instanceView === 'list' ? 'active' : ''} aria-pressed={instanceView === 'list'} onClick={() => { clearResourcePreview(); setInstanceView('list') }}>List</button>
+                        <button type="button" className={instanceView === 'diagram' ? 'active' : ''} aria-pressed={instanceView === 'diagram'} onClick={() => { clearResourcePreview(); setInstanceView('diagram') }}>Diagram</button>
+                    </div>
+                    {!instancePropertiesLoading && !instancePropertiesError && visibleProperties.length > 0 && instanceView === 'diagram' &&
+                        <InstanceDiagram key={selectedInstance.iri} iri={selectedInstance.iri} label={selectedInstance.label}
+                            preview={preview} onPreview={loadResourcePreview} onClearPreview={clearResourcePreview}
+                            relationships={visibleProperties.map((property) => {
+                                const incoming = property.direction === 'incoming'
+                                const value = incoming ? property.subject : property.object
+                                const resource = incoming || property.objectIsResource
+                                const label = (incoming ? property.subjectLabel : property.objectLabel) ||
+                                    (resource ? localName(value) : property.blankNodeProperties ? `Blank node (_:${value})` : value)
+                                return {
+                                    direction: property.direction, predicate: propertyName(property.predicate), value, label,
+                                    externalUrl: !resource && !property.blankNodeProperties ? literalWebUrl(value) : undefined,
+                                    open: resource ? () => openRelated(property, value, label) : undefined,
+                                }
+                            })} />}
+                    {!instancePropertiesLoading && !instancePropertiesError && visibleProperties.length > 0 && instanceView === 'list' && <div className="instance-data-list">
                         {visibleProperties.map((property) => {
                             const relatedResource = property.direction === 'incoming' ? property.subject : property.object
                             const relatedLabel = property.direction === 'incoming'
                                 ? property.subjectLabel || localName(property.subject)
                                 : property.objectLabel || localName(property.object)
                             const relatedIsResource = property.direction === 'incoming' || property.objectIsResource
-                            const showResourcePreview = relatedIsResource
                             return (
                                 <div className={`instance-data-row ${property.direction}`} key={`${property.direction}|${property.subject}|${property.predicate}|${property.object}`}>
                                     <span className="instance-predicate">{propertyName(property.predicate)}</span>
                                     {relatedIsResource
                                 ? <span
                                     className="resource-preview-anchor"
-                                    onMouseEnter={showResourcePreview ? () => void loadResourcePreview({ iri: relatedResource, label: relatedLabel }) : undefined}
-                                    onMouseLeave={showResourcePreview ? clearResourcePreview : undefined}
+                                    data-preview-row={JSON.stringify([property.direction, property.subject, property.predicate, property.object])}
+                                    onMouseEnter={(event) => {
+                                        setListPreviewAnchor(event.currentTarget)
+                                        void loadResourcePreview({ iri: relatedResource, label: relatedLabel })
+                                    }}
+                                    onMouseLeave={clearResourcePreview}
                                 >
-                                    <button className="resource-link" onClick={() => {
-                                        if (property.direction === 'outgoing'
-                                            && property.predicate === 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
-                                            && isExplorerClassIri(property.object)) {
-                                            openClassResource(property.object)
-                                        } else {
-                                            openInstance({
-                                                iri: relatedResource,
-                                                label: relatedLabel,
-                                                classIri: '',
-                                                dataProperties: [],
-                                            })
-                                        }
-                                    }}>{relatedLabel} <ExternalLink size={13} /></button>
-                                    {showResourcePreview && hoveredResource?.iri === relatedResource && <div className="resource-preview" role="status">
-                                        <strong>{hoveredResource.label}</strong>
-                                        <code title={hoveredResource.iri}>{hoveredResource.iri}</code>
-                                        {resourcePreviewLoading && <span className="resource-preview-status">Loading …</span>}
-                                        {resourcePreviewError && <span className="resource-preview-error">{resourcePreviewError}</span>}
-                                        {!resourcePreviewLoading && !resourcePreviewError && resourcePreview.length === 0 && <span className="resource-preview-status">No outgoing properties.</span>}
-                                        {!resourcePreviewLoading && !resourcePreviewError && resourcePreview.length > 0 && <div className="resource-preview-list">
-                                            {resourcePreview.map((previewProperty, index) => {
-                                                const previewValue = previewProperty.objectLabel || (previewProperty.objectIsResource ? localName(previewProperty.object) : previewProperty.object)
-                                                return <div className="resource-preview-row" key={`${previewProperty.predicate}|${previewProperty.object}|${index}`}>
-                                                    <span>{propertyName(previewProperty.predicate)}</span>
-                                                    <strong title={previewProperty.object}>{previewValue}</strong>
-                                                </div>
-                                            })}
-                                        </div>}
-                                    </div>}
+                                    <button className="resource-link" onClick={() => openRelated(property, relatedResource, relatedLabel)}>{relatedLabel} <ExternalLink size={13} /></button>
+                                    {listPreviewAnchor && hoveredResource?.iri === relatedResource
+                                        && listPreviewAnchor.dataset.previewRow === JSON.stringify([property.direction, property.subject, property.predicate, property.object])
+                                        && <FloatingResourcePreview anchor={listPreviewAnchor} interactive>{preview}</FloatingResourcePreview>}
                                 </span>
                                 : property.blankNodeProperties
                                     ? <div className="blank-node">
@@ -1303,7 +1415,7 @@ function App() {
                                                                         classIri: '',
                                                                         dataProperties: [],
                                                                     })}>{label} <ExternalLink size={13} /></button>
-                                                                ) : label}
+                                                                ) : detail.valueIsResource ? label : <LiteralValue value={detail.value} label={label} />}
                                                             </dd>
                                                         </div>
                                                     )
@@ -1311,7 +1423,7 @@ function App() {
                                             </dl>
                                             : !property.objectLabel && <span className="literal-value">Blank node (_:{property.object})</span>}
                                     </div>
-                                    : <span className="literal-value">{property.object}</span>}
+                                    : <span className="literal-value"><LiteralValue value={property.object} /></span>}
                                     <code title={property.predicate}>{property.predicate}</code>
                                 </div>
                             )
@@ -1342,7 +1454,7 @@ function App() {
     if (selectedClass) {
         return (
             <main className="shell">
-                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onLogout={logout} onChangePassword={openPasswordChange}>
+                <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onOpenTool={openTool} onLogout={logout} onChangePassword={openPasswordChange}>
                     <button className="refresh-button" onClick={() => { setSelectedClass(null); navigateTo('classes') }}>
                         <ArrowLeft size={16} /> Back to classes
                     </button>
@@ -1436,9 +1548,16 @@ function App() {
                     {propertiesError && <div className="notice error"><AlertCircle size={20} /><div><strong>Loading failed</strong><p>{propertiesError}</p></div><button onClick={() => void showProperties(selectedClass)}>Try again</button></div>}
                     {propertiesLoading && <div className="loading"><LoaderCircle className="spin" size={28} /><span>Loading properties …</span></div>}
                     {!propertiesLoading && !propertiesError && properties.length === 0 && <div className="empty"><Search size={30} /><strong>No properties found</strong><span>No datatype or object properties are defined for this class.</span></div>}
+                    {requirementsUnavailable && <p className="intro" role="status">Could not load property requirements.</p>}
                     {!propertiesLoading && !propertiesError && properties.length > 0 && <div className="property-list property-page-list">
                         {properties.map((property) => <div className="property-row" key={`${property.iri}|${property.originClass}`}>
-                            <span className={`property-kind ${property.kind}`}>{property.kind === 'datatype' ? 'Data property' : 'Object property'}</span>
+                            <span className="property-type">
+                                <span className={`property-kind ${property.kind}`}>{property.kind === 'datatype' ? 'Data property' : 'Object property'}</span>
+                                {requiredProperties && <span className={`property-requirement${requiredProperties.has(property.iri) ? ' required' : ''}`}
+                                    title={requiredProperties.has(property.iri) ? 'An OWL restriction requires a value for this class.' : 'The TBox does not require a value for this class.'}>
+                                    {requiredProperties.has(property.iri) ? 'Required' : 'Optional'}
+                                </span>}
+                            </span>
                             <strong>{property.label}</strong>
                             <code title={property.iri}>{property.iri}</code>
                             {property.range && <span className="property-range">→ {localName(property.range)}</span>}
@@ -1453,22 +1572,7 @@ function App() {
 
     return (
         <main className="shell">
-            <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onLogout={logout} onChangePassword={openPasswordChange}>
-                <button className="refresh-button" onClick={() => { setShowDiagram(true); setDiagramMode('properties'); navigateTo('diagram') }}>
-                    Diagram
-                </button>
-                <button className="refresh-button" onClick={() => { setShowSparql(true); navigateTo('sparql') }}>
-                    SPARQL
-                </button>
-                <button className="refresh-button" onClick={() => { setShowTBox(true); navigateTo('tbox') }}>
-                    TBox
-                </button>
-                <button className="refresh-button" onClick={() => navigateTo('modules')}>
-                    Questions
-                </button>
-                <button className="refresh-button" onClick={() => navigateTo('module-annotation')}>
-                    Module Annotation
-                </button>
+            <ExplorerHeader onHome={goHome} onAdmin={openAdmin} onOpenTool={openTool} onLogout={logout} onChangePassword={openPasswordChange}>
                 <button className="refresh-button" onClick={() => { setShowGlobalInstances(true); setGlobalInstancePage(0); navigateTo('instances'); void loadGlobalInstances(0, globalInstancePageSize, globalInstanceSearch) }}>
                     <Search size={16} /> Search all instances
                 </button>
