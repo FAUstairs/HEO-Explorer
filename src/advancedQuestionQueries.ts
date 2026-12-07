@@ -1,4 +1,5 @@
-const prefix = 'PREFIX heo: <https://mathhub.info/heo#>'
+import { classNamespaces } from './classNamespaces'
+const prefix = `PREFIX heo: <${classNamespaces.HEO}>`
 
 const moduleLinks = `
     ?account heo:moduleAccountDefinedBy ?regulation .

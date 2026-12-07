@@ -16,7 +16,7 @@ import ExplorerHeader, { type ExplorerTool } from './ExplorerHeader'
 import { apiUrl, authenticatedFetch, sessionExpiry, watchRejectedSession } from './api'
 
 const QUERY_ENDPOINT = apiUrl('/api/query')
-const EXAMPLE_SPARQL_QUERY = `PREFIX heo: <https://mathhub.info/heo#>
+const EXAMPLE_SPARQL_QUERY = `PREFIX heo: <${classNamespaces.HEO}>
 
 SELECT DISTINCT ?personName ?moduleName WHERE {
   ?resource a heo:Module ;
@@ -28,7 +28,8 @@ SELECT DISTINCT ?personName ?moduleName WHERE {
   BIND(CONCAT(STR(?firstName), " ", STR(?lastName)) AS ?personName)
 }
 ORDER BY LCASE(STR(?personName))`
-const MATHHUB_ORIGIN = 'https://mathhub.info'
+const MATHHUB_ORIGIN = 'http://mathhub.info'
+const MATHHUB_SECURE_ORIGIN = 'https://mathhub.info'
 
 const ontologyQuery = (namespace: ClassNamespace) => `
 PREFIX ontology: <${classNamespaces[namespace]}>
@@ -150,7 +151,7 @@ function instanceContentUrl(iri: string): string | undefined {
     try {
         const url = new URL(iri)
         if (url.protocol !== 'http:' && url.protocol !== 'https:') return
-        if (url.origin === 'http://mathhub.info') url.protocol = 'https:'
+        if (url.origin === MATHHUB_SECURE_ORIGIN) url.protocol = 'http:'
         return url.href
     } catch {
         return undefined
@@ -283,7 +284,7 @@ function allInstancesQuery(limit: number, offset: number, search: string): strin
     FILTER(isLiteral(?searchValue_${index}) && CONTAINS(LCASE(STR(?searchValue_${index})), LCASE(${sparqlString(term)})))
   }`).join('\n')
     return `
-PREFIX heo: <https://mathhub.info/heo#>
+PREFIX heo: <${classNamespaces.HEO}>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 
 SELECT ?instance (SAMPLE(?instanceLabel) AS ?label) ?instanceClass ?dataProperty ?dataValue
@@ -1272,9 +1273,13 @@ function App() {
         const contentUrl = selectedClass.iri.startsWith(classNamespaces.ULO)
             ? instanceContentUrl(selectedInstance.iri)
             : undefined
-        const contentOrigin = contentUrl ? new URL(contentUrl).origin : undefined
-        const allowMathHubStorage = contentOrigin === MATHHUB_ORIGIN
-            && contentOrigin !== window.location.origin
+        const embeddedContent = contentUrl ? new URL(contentUrl) : undefined
+        if (embeddedContent?.origin === MATHHUB_ORIGIN && window.location.protocol === 'https:') {
+            embeddedContent.protocol = 'https:'
+        }
+        const embeddedOrigin = embeddedContent?.origin
+        const allowMathHubStorage = (embeddedOrigin === MATHHUB_ORIGIN || embeddedOrigin === MATHHUB_SECURE_ORIGIN)
+            && embeddedOrigin !== window.location.origin
         const availablePredicates = new Set(instanceProperties.map((property) => property.predicate))
         const isPredicateActive = (predicate: string) =>
             availablePredicates.has(predicate) && !disabledPredicates.has(predicate)
@@ -1437,7 +1442,7 @@ function App() {
                             </a>
                             <iframe
                                 key={contentUrl}
-                                src={contentUrl}
+                                src={embeddedContent?.href}
                                 title={`Content of ${selectedInstance.label}`}
                                 sandbox={allowMathHubStorage ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
                                 referrerPolicy="no-referrer"

@@ -1,3 +1,4 @@
+import { classNamespaces } from './src/classNamespaces'
 import sparql from 'sparqljs'
 import { formatQuestionTBox, ontologyPredicatesQuery, questionTBoxQuery, tboxPredicates, type SparqlRow } from './questionTBox'
 import { collectOntologyPredicates, similarPredicates } from './questionPredicates'
@@ -23,8 +24,8 @@ Resolve subject and degree separately using heo:teachesSubject/heo:subjectName a
 Match ordinary names and titles via LCASE(STR(?name)) or another lexical comparison unless the question explicitly asks for a language tag. German text can be stored without @de.
 If feedback is supplied, correct the previous query using the TBox. Similar predicate names are suggestions only. Check their domain, range, direction and meaning before choosing an alternative. If there is no supported relationship, explain what is missing rather than inventing a path.
 
-PREFIX heo: <https://mathhub.info/heo#>
-PREFIX ulo: <http://mathhub.info/ulo#>
+PREFIX heo: <${classNamespaces.HEO}>
+PREFIX ulo: <${classNamespaces.ULO}>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 - A study programme is heo:CourseOfStudy, with heo:programTitle, heo:programCampoKey, heo:studyMode, heo:enrollmentType and heo:subjectType.
 - A programme links via heo:credentialForProgram to a degree resource with heo:certificateTitle.

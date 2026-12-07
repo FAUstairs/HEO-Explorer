@@ -1,5 +1,5 @@
 export const classNamespaces = {
-    HEO: 'https://mathhub.info/heo#',
+    HEO: 'http://mathhub.info/heo#',
     ULO: 'http://mathhub.info/ulo#',
 } as const
 

@@ -1,3 +1,4 @@
+import { classNamespaces } from './classNamespaces'
 import { authenticatedFetch } from './api'
 import AskQuestion from './AskQuestion'
 import QuestionSuggestions from './QuestionSuggestions'
@@ -9,7 +10,7 @@ import {
 import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Search } from 'lucide-react'
 
 const degreeCountsQuery = `
-PREFIX heo: <https://mathhub.info/heo#>
+PREFIX heo: <${classNamespaces.HEO}>
 
 SELECT ?group (?group AS ?label) (COUNT(DISTINCT ?program) AS ?count) WHERE {
     ?program a heo:CourseOfStudy ;
@@ -20,7 +21,7 @@ GROUP BY ?group
 ORDER BY DESC(?count) LCASE(?group)`
 
 const subjectCountsQuery = `
-PREFIX heo: <https://mathhub.info/heo#>
+PREFIX heo: <${classNamespaces.HEO}>
 
 SELECT ?group (COALESCE(SAMPLE(STR(?name)), STR(?group)) AS ?label) (COUNT(DISTINCT ?program) AS ?count) WHERE {
     ?group a heo:Subject .
@@ -31,7 +32,7 @@ GROUP BY ?group
 ORDER BY DESC(?count) LCASE(?label) ?group`
 
 const moduleCountsQuery = `
-PREFIX heo: <https://mathhub.info/heo#>
+PREFIX heo: <${classNamespaces.HEO}>
 
 SELECT ?group (COALESCE(SAMPLE(STR(?name)), STR(?group)) AS ?label) (COALESCE(?moduleCount, 0) AS ?count) WHERE {
     ?group a heo:CourseOfStudy .
@@ -49,7 +50,7 @@ SELECT ?group (COALESCE(SAMPLE(STR(?name)), STR(?group)) AS ?label) (COALESCE(?m
 GROUP BY ?group ?moduleCount`
 
 const peopleCountsQuery = `
-PREFIX heo: <https://mathhub.info/heo#>
+PREFIX heo: <${classNamespaces.HEO}>
 
 SELECT ?group (COALESCE(SAMPLE(STR(?name)), STR(?group)) AS ?label) (COALESCE(?peopleCount, 0) AS ?count) WHERE {
     ?group a heo:Institution .
@@ -64,7 +65,7 @@ SELECT ?group (COALESCE(SAMPLE(STR(?name)), STR(?group)) AS ?label) (COALESCE(?p
 GROUP BY ?group ?peopleCount`
 
 const roleCountsQuery = `
-PREFIX heo: <https://mathhub.info/heo#>
+PREFIX heo: <${classNamespaces.HEO}>
 
 SELECT ?group (COALESCE(MIN(STR(?title)), STRAFTER(STR(?group), "#")) AS ?label)
        (COUNT(DISTINCT ?person) AS ?count) WHERE {
