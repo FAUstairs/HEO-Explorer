@@ -28,8 +28,7 @@ SELECT DISTINCT ?personName ?moduleName WHERE {
   BIND(CONCAT(STR(?firstName), " ", STR(?lastName)) AS ?personName)
 }
 ORDER BY LCASE(STR(?personName))`
-const MATHHUB_ORIGIN = 'http://mathhub.info'
-const MATHHUB_SECURE_ORIGIN = 'https://mathhub.info'
+const MATHHUB_ORIGIN = 'https://mathhub.info'
 
 const ontologyQuery = (namespace: ClassNamespace) => `
 PREFIX ontology: <${classNamespaces[namespace]}>
@@ -151,7 +150,7 @@ function instanceContentUrl(iri: string): string | undefined {
     try {
         const url = new URL(iri)
         if (url.protocol !== 'http:' && url.protocol !== 'https:') return
-        if (url.origin === MATHHUB_SECURE_ORIGIN) url.protocol = 'http:'
+        if (url.origin === 'http://mathhub.info') url.protocol = 'https:'
         return url.href
     } catch {
         return undefined
@@ -1273,13 +1272,9 @@ function App() {
         const contentUrl = selectedClass.iri.startsWith(classNamespaces.ULO)
             ? instanceContentUrl(selectedInstance.iri)
             : undefined
-        const embeddedContent = contentUrl ? new URL(contentUrl) : undefined
-        if (embeddedContent?.origin === MATHHUB_ORIGIN && window.location.protocol === 'https:') {
-            embeddedContent.protocol = 'https:'
-        }
-        const embeddedOrigin = embeddedContent?.origin
-        const allowMathHubStorage = (embeddedOrigin === MATHHUB_ORIGIN || embeddedOrigin === MATHHUB_SECURE_ORIGIN)
-            && embeddedOrigin !== window.location.origin
+        const contentOrigin = contentUrl ? new URL(contentUrl).origin : undefined
+        const allowMathHubStorage = contentOrigin === MATHHUB_ORIGIN
+            && contentOrigin !== window.location.origin
         const availablePredicates = new Set(instanceProperties.map((property) => property.predicate))
         const isPredicateActive = (predicate: string) =>
             availablePredicates.has(predicate) && !disabledPredicates.has(predicate)
@@ -1442,7 +1437,7 @@ function App() {
                             </a>
                             <iframe
                                 key={contentUrl}
-                                src={embeddedContent?.href}
+                                src={contentUrl}
                                 title={`Content of ${selectedInstance.label}`}
                                 sandbox={allowMathHubStorage ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
                                 referrerPolicy="no-referrer"

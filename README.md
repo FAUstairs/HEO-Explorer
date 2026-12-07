@@ -105,7 +105,7 @@ check the reverse proxy for the public `/HEO-Explorer/` path.
 
 The backend loads `heo-backend.env` from the project directory at startup when
 the file exists. Environment variables already set for the process take
-precedence. The backend queries `http://mathhub.info/api/backend/query` by
+precedence. The backend queries `https://mathhub.info/api/backend/query` by
 default. Set `HEO_QUERY_ENDPOINT` in `heo-backend.env` or override it when
 starting the API to use a different triple store:
 
