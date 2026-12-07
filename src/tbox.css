@@ -40,3 +40,4 @@
 }
 
 .tbox-namespace-tabs { width: fit-content; margin-bottom: 16px; }
+.tbox-property-parents { display: block; margin-top: 3px; padding-inline-start: 7px; border-inline-start: 2px solid var(--border, #dce3ec); }

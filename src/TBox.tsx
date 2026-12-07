@@ -7,7 +7,9 @@ import './tbox.css'
 
 const QUERY_ENDPOINT = apiUrl('/api/query')
 const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
+const RDFS_SUBPROPERTY = 'http://www.w3.org/2000/01/rdf-schema#subPropertyOf'
 const RDFS_SUBCLASS = 'http://www.w3.org/2000/01/rdf-schema#subClassOf'
+const OWL_TOP_OBJECT_PROPERTY = 'http://www.w3.org/2002/07/owl#topObjectProperty'
 const OWL_CLASS = 'http://www.w3.org/2002/07/owl#Class'
 const RDFS_CLASS = 'http://www.w3.org/2000/01/rdf-schema#Class'
 const OWL_ON_PROPERTY = 'http://www.w3.org/2002/07/owl#onProperty'
@@ -30,6 +32,7 @@ type Property = {
   comment: string
   domains: string[]
   ranges: string[]
+  parentProperties: string[]
 }
 
 const tboxQuery = (namespace: ClassNamespace) => `
@@ -82,6 +85,15 @@ function valueOf(binding: Binding | undefined): string {
 
 function localName(value: string): string {
   return value.split(/[/#]/).pop() || value
+}
+
+function PropertyParents({ parents }: { parents: string[] }) {
+  if (!parents.length) return null
+  return <span className="tbox-property-parents">
+    Subproperty of {parents.map((parent, index) => (
+      <span key={parent}>{index > 0 && ', '}<code title={parent}>{localName(parent)}</code></span>
+    ))}
+  </span>
 }
 
 function isBlankNode(value: string): boolean {
@@ -170,6 +182,8 @@ export default function TBox({ token, onLogout, onChangePassword, onAdmin, onOpe
         && triple.predicate === 'http://www.w3.org/2000/01/rdf-schema#domain').map((triple) => triple.object))],
       ranges: [...new Set(triples.filter((triple) => triple.subject === subject
         && triple.predicate === 'http://www.w3.org/2000/01/rdf-schema#range').map((triple) => triple.object))],
+      parentProperties: [...new Set(triples.filter((triple) => triple.subject === subject
+        && triple.predicate === RDFS_SUBPROPERTY && triple.object !== OWL_TOP_OBJECT_PROPERTY).map((triple) => triple.object))].sort(),
     } satisfies Property])).values()]
 
   const subclassesOf = (classIri: string) => triples
@@ -248,19 +262,20 @@ export default function TBox({ token, onLogout, onChangePassword, onAdmin, onOpe
                   </div>
                   <div><strong>Datatype properties</strong>
                     {outgoingProperties(classIri).filter((property) => property.kind === 'DatatypeProperty').length
-                      ? outgoingProperties(classIri).filter((property) => property.kind === 'DatatypeProperty').map((property) => <span className="tbox-property datatype-property" key={property.iri}><code title={property.comment || 'No RDF comment available'}>{localName(property.iri)}</code> → {property.ranges.map(localName).join(', ') || 'literal'}</span>)
+                      ? outgoingProperties(classIri).filter((property) => property.kind === 'DatatypeProperty').map((property) => <span className="tbox-property datatype-property" key={property.iri}><code title={property.comment || 'No RDF comment available'}>{localName(property.iri)}</code> → {property.ranges.map(localName).join(', ') || 'literal'}<PropertyParents parents={property.parentProperties} /></span>)
                       : <span className="tbox-muted">None</span>}
                   </div>
                   <div className="tbox-group-stack">
                     <div><strong className="object-properties-heading">Outgoing object properties</strong>
                       {outgoingProperties(classIri).filter((property) => property.kind === 'ObjectProperty').length
-                        ? outgoingProperties(classIri).filter((property) => property.kind === 'ObjectProperty').map((property) => <span className="tbox-property object-property" key={property.iri}><code title={property.comment || 'No RDF comment available'}>{localName(property.iri)}</code> → {property.ranges.map(localName).join(', ') || 'resource'}</span>)
+                        ? outgoingProperties(classIri).filter((property) => property.kind === 'ObjectProperty').map((property) => <span className="tbox-property object-property" key={property.iri}><code title={property.comment || 'No RDF comment available'}>{localName(property.iri)}</code> → {property.ranges.map(localName).join(', ') || 'resource'}<PropertyParents parents={property.parentProperties} /></span>)
                         : <span className="tbox-muted">None</span>}
                     </div>
                     <div><strong className="object-properties-heading">Incoming object properties</strong>
                       {incomingProperties(classIri).length ? incomingProperties(classIri).flatMap((property) => (property.domains.length ? property.domains : ['']).map((domain) => (
                         <span className="tbox-property object-property" key={`${property.iri}|${domain}`}>
                           <code className="incoming-property-subject">{domain ? localName(domain) : 'Unknown class'}</code> → <code title={property.comment || 'No RDF comment available'}>{localName(property.iri)}</code>
+                          <PropertyParents parents={property.parentProperties} />
                         </span>
                       ))) : <span className="tbox-muted">None</span>}
                     </div>
